@@ -42,7 +42,7 @@ def load():
 
 
 def windows(data, X, rows):
-    """20-day sequences ending on each selected row, never crossing tickers."""
+    """20-day sequences for the LSTM, built one ticker at a time."""
     seqs, idx = [], []
     for _, g in data.groupby("ticker"):
         ids = g.index.to_numpy()
