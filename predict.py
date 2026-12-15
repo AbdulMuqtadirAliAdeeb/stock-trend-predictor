@@ -9,12 +9,14 @@ import tensorflow as tf
 import yfinance as yf
 from pathlib import Path
 from sklearn.ensemble import GradientBoostingClassifier, RandomForestClassifier
+from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import accuracy_score, f1_score
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.preprocessing import StandardScaler
 
 TICKERS = ["AAPL", "MSFT", "GOOGL", "AMZN", "JPM", "XOM", "JNJ"]
-FEATS = ["ret1", "ret5", "ret10", "ma_gap", "vol10", "rsi", "vol_chg"]
+FEATS = ["ret1", "ret5", "ret10", "ma_gap", "vol10", "rsi", "vol_chg",
+         "spy1", "spy5", "vix", "vix_chg"]  # last four describe the whole market
 WINDOW = 20
 
 
@@ -30,13 +32,23 @@ def make_features(df):
     return out.iloc[:-1].replace([np.inf, -np.inf], np.nan).dropna()  # last row has no next day
 
 
+def history(ticker):
+    now = pd.Timestamp.now(tz="America/New_York")
+    end = now.date() + pd.Timedelta(days=int(now.hour >= 17))  # skip today until the market has closed
+    raw = yf.Ticker(ticker).history(start="2015-01-01", end=str(end))
+    assert len(raw) > 100, f"no data for {ticker}; rerun or check yfinance"
+    raw.index = raw.index.tz_localize(None).normalize()  # VIX uses another time zone
+    return raw
+
+
 def load():
+    spy, vix = history("SPY")["Close"], history("^VIX")["Close"]
+    market = pd.DataFrame({"spy1": spy.pct_change(), "spy5": spy.pct_change(5)})
+    market = market.join(pd.DataFrame({"vix": vix, "vix_chg": vix.pct_change()}))
     frames = []
     for t in TICKERS:
-        raw = yf.Ticker(t).history(start="2015-01-01", end="2025-01-01")
-        assert len(raw) > 100, f"no data for {t}; rerun or check yfinance"
-        f = make_features(raw)
-        f["date"], f["ticker"] = f.index.tz_localize(None), t
+        f = make_features(history(t)).join(market).dropna()
+        f["date"], f["ticker"] = f.index, t
         frames.append(f.reset_index(drop=True))
     return pd.concat(frames, ignore_index=True)
 
@@ -72,7 +84,7 @@ def main():
     out = Path("results")
     out.mkdir(exist_ok=True)
     data = load()
-    print(f"{len(data)} rows")
+    print(f"{len(data)} rows, {data.date.min():%Y-%m-%d} to {data.date.max():%Y-%m-%d}")
     y, dates = data["target"].to_numpy(), np.sort(data["date"].unique())
     rows = []
     # split on dates, so no model ever trains on the future
@@ -82,6 +94,8 @@ def main():
         preds = {"Majority baseline": (y[test], np.full(test.sum(), int(y[train].mean() > 0.5)))}
         rf = RandomForestClassifier(300, max_depth=5, random_state=42, n_jobs=-1).fit(X[train], y[train])
         gb = GradientBoostingClassifier(max_depth=2, random_state=42).fit(X[train], y[train])
+        lr = LogisticRegression(C=0.1, max_iter=1000).fit(X[train], y[train])
+        preds["Logistic Regression"] = (y[test], lr.predict(X[test]))
         preds["Random Forest"] = (y[test], rf.predict(X[test]))
         preds["Gradient Boosting"] = (y[test], gb.predict(X[test]))
         preds["LSTM"] = lstm_predict(data, X, y, train, test)
